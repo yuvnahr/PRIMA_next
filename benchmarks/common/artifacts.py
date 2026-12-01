@@ -21,6 +21,7 @@ from benchmarks.common.contracts import (
     RunStatus,
     utc_now,
 )
+from config.atomic_file import replace_file
 from security.redaction import redact
 
 
@@ -205,7 +206,7 @@ def atomic_write_json(path: str | Path, payload: Any) -> None:
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, destination)
+        replace_file(temporary, destination)
     finally:
         if temporary is not None and temporary.exists():
             temporary.unlink()
@@ -241,7 +242,7 @@ def atomic_write_jsonl(path: str | Path, rows: list[dict[str, Any]]) -> None:
                 stream.write(json.dumps(redact(row, redact_prompts=False), sort_keys=True, ensure_ascii=False) + "\n")
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, destination)
+        replace_file(temporary, destination)
     finally:
         if temporary is not None and temporary.exists():
             temporary.unlink()

@@ -110,6 +110,32 @@ def test_atomic_json_interruption_preserves_previous_file(tmp_path, monkeypatch)
     assert list(tmp_path.glob("*.tmp")) == []
 
 
+@pytest.mark.parametrize("winerror", [5, 32])
+@pytest.mark.parametrize("jsonl", [False, True])
+def test_atomic_benchmark_publication_recovers_from_windows_sharing_denial(tmp_path, monkeypatch, winerror, jsonl):
+    destination = tmp_path / "manifest"
+    destination.write_text('{"old": true}\n', encoding="utf-8")
+    real_replace = artifact_module.os.replace
+    attempts = []
+
+    def replace_once_denied(source, target):
+        attempts.append(source)
+        if len(attempts) == 1:
+            error = PermissionError("temporary Windows replacement denial")
+            error.winerror = winerror
+            raise error
+        return real_replace(source, target)
+
+    monkeypatch.setattr(artifact_module.os, "replace", replace_once_denied)
+    if jsonl:
+        artifact_module.atomic_write_jsonl(destination, [{"new": True}])
+    else:
+        atomic_write_json(destination, {"new": True})
+    assert len(attempts) == 2 and attempts[0] == attempts[1]
+    assert json.loads(destination.read_text(encoding="utf-8")) == {"new": True}
+    assert list(tmp_path.iterdir()) == [destination]
+
+
 def test_malformed_checkpoint_row_is_rejected(tmp_path) -> None:
     store = BenchmarkArtifactStore(tmp_path / "run")
     store.layout.checkpoints.parent.mkdir(parents=True)

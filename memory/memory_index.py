@@ -17,6 +17,15 @@ from memory.memory_repository import ChromaMemoryRepository, InMemoryMemoryRepos
 from memory.memory_types import MemoryType
 
 
+def source_in_scope(context: dict[str, Any], scope: str | None) -> bool:
+    if not scope:
+        return True
+    recorded = context.get("source_conversation_id") or context.get("conversation_id") or context.get("session_id")
+    if recorded is not None or any(key in context for key in ("source_conversation_id", "conversation_id", "session_id")):
+        return recorded == scope
+    return context.get("source") != "verified_tool_execution"
+
+
 @dataclass(slots=True)
 class MemoryIndex(MemoryRepository):
     """Coordinate repository, graph, temporal, and metadata access.
@@ -41,10 +50,7 @@ class MemoryIndex(MemoryRepository):
             (self.visible_ids is None or note_id in self.visible_ids)
             and not context.get("superseded")
             and (not self.factual_only or factual_content_eligible(context, content))
-            and (
-                not self.source_conversation_id
-                or context.get("source_conversation_id", self.source_conversation_id) == self.source_conversation_id
-            )
+            and source_in_scope(context, self.source_conversation_id)
         )
 
     def __post_init__(self) -> None:
@@ -83,6 +89,15 @@ class MemoryIndex(MemoryRepository):
 
     def delete(self, note_id: str, memory_type: MemoryType) -> None:
         with self.repository.transaction():
+            if self.repository.get(note_id, memory_type) is not None:
+                # Withdraw summaries first so a partial delete cannot leave them eligible.
+                for summary in self.repository.list(MemoryType.SEMANTIC):
+                    if (
+                        summary.context.get("source") == "memory_evolution"
+                        and not summary.context.get("superseded")
+                        and note_id in summary.lineage.parent_ids
+                    ):
+                        self.update(summary.with_updates(context={**summary.context, "superseded": True}))
             self.repository.delete(note_id, memory_type)
             if self.graph_repository and self.repository.get(note_id) is None:
                 self.graph_repository.remove_node(f"node_{note_id}")

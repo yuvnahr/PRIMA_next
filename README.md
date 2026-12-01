@@ -75,16 +75,18 @@ Configuration values and provider examples are documented in `.env.example`. The
 
 ## Development
 
-Run the same quality checks used by CI:
+Run the local source and coverage checks used by CI:
 
 ```powershell
 python -m benchmarks.preflight --json
 python -m compileall -q -x '(^|[\\/])(\.git|\.venv|venv|external|pytest-tmp|tmp)([\\/]|$)' .
-python -m pytest -q
+python -m coverage run --branch --source=state,tools,workflow,events,memory -m pytest -q -ra
+python -m coverage json -o critical-coverage.json
+python scripts/check_critical_coverage.py critical-coverage.json
 python -m ruff check .
 python scripts/run_xenon.py
 python -m mypy .
-python -m bandit -q -c bandit.yaml -r .
+python scripts/run_bandit.py
 ```
 
 All runtime, benchmark, development, encoder/training, and semantic-metric dependencies are listed in `requirements.txt`. This includes PyTorch and BERTScore, so a fresh environment install is larger than the previous default. Benchmark instructions are in [benchmarks/README.md](benchmarks/README.md), and operational details are in [docs/benchmarks/RUNBOOK.md](docs/benchmarks/RUNBOOK.md).

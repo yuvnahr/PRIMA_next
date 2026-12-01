@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
 
 import pytest
 
@@ -34,6 +35,37 @@ def test_typed_state_roundtrip_is_versioned() -> None:
     assert restored.goal["active"] == "answer"
     assert restored.task["kind"] == "qa"
     assert restored.version == 0 and restored.created_at.tzinfo is not None
+
+
+@pytest.mark.parametrize("recoverable", [True, False])
+def test_windows_state_replace_preserves_prior_snapshot_on_contention(tmp_path, monkeypatch, recoverable):
+    path = tmp_path / "state.json"
+    owner = JsonStateManager(path)
+    before = owner.apply_delta("session", {"task": {"step": 1}}, 0)
+    replace = Path.replace
+    attempts = []
+
+    def replace_with_contention(source, target):
+        if target == path:
+            attempts.append(source)
+            if len(attempts) == 1 or not recoverable:
+                error = PermissionError("temporary Windows replacement denial")
+                error.winerror = 5
+                raise error
+        return replace(source, target)
+
+    monkeypatch.setattr(Path, "replace", replace_with_contention)
+    if recoverable:
+        saved = owner.apply_delta("session", {"task": {"step": 2}}, 1)
+        assert len(attempts) == 2
+    else:
+        with pytest.raises(PermissionError):
+            owner.apply_delta("session", {"task": {"step": 2}}, 1)
+        saved = before
+        assert len(attempts) == 4
+    assert len(set(attempts)) == 1
+    assert JsonStateManager(path).load("session").to_dict() == saved.to_dict()
+    assert list(tmp_path.iterdir()) == [path]
 
 
 def test_state_manager_isolates_sessions_and_rejects_stale_writes(tmp_path) -> None:
