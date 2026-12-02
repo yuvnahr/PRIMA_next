@@ -296,6 +296,19 @@ class ChromaMemoryRepository(MemoryRepository):
                     close()
                 self._closed = True
 
+    def _refresh_client(self) -> None:
+        import chromadb
+
+        with self.transaction():
+            self.close()
+            self.client = chromadb.PersistentClient(path=str(self.path))
+            self._closed = False
+            try:
+                self.collections = self.open_collections(self.generation)
+            except BaseException:
+                self.close()
+                raise
+
     def clear(self) -> None:
         with self.transaction():
             self._require_writable()

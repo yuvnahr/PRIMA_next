@@ -7,6 +7,7 @@ import json
 import uuid
 from dataclasses import replace
 from pathlib import Path
+from sys import platform
 from typing import Any
 
 import numpy as np
@@ -129,11 +130,21 @@ def rebuild_embeddings(repository: MemoryRepository) -> int:
         return len(source)
 
 
+def _verify_rollback_rows(repository: ChromaMemoryRepository, generation: str) -> list[MemoryNote]:
+    manifest = repository.repository_metadata
+    if _digest(repository.list()) != manifest.get("published_digest"):
+        raise ValueError("No unchanged generation to roll back.")
+    rows = _read_generation(repository, generation)
+    if _digest(rows) != manifest["previous_digest"]:
+        raise ValueError("Prior generation failed validation.")
+    return rows
+
+
 def rollback_embeddings(repository: ChromaMemoryRepository | InMemoryMemoryRepository) -> None:
     """Restore an intact prior generation only while the published content still matches."""
     with repository.transaction():
-        current = _digest(repository.list())
         if isinstance(repository, InMemoryMemoryRepository):
+            current = _digest(repository.list())
             prior = repository.previous_generation
             if prior is None or current != prior[1]:
                 raise ValueError("No unchanged generation to roll back.")
@@ -144,14 +155,20 @@ def rollback_embeddings(repository: ChromaMemoryRepository | InMemoryMemoryRepos
             repository._normalized_vectors.clear()
             repository.previous_generation = None
             return
-        manifest = repository.repository_metadata
-        previous = manifest.get("previous")
-        if not previous or current != manifest.get("published_digest"):
+        from chromadb.errors import InternalError
+
+        previous = repository.repository_metadata.get("previous")
+        if not previous:
             raise ValueError("No unchanged generation to roll back.")
         generation = previous.get("generation", "legacy")
-        rows = _read_generation(repository, generation)
-        if _digest(rows) != manifest["previous_digest"]:
-            raise ValueError("Prior generation failed validation.")
+        try:
+            rows = _verify_rollback_rows(repository, generation)
+        except InternalError as exc:
+            if platform != "win32" or "Error creating hnsw segment reader: Nothing found on disk" not in str(exc):
+                raise
+            # A sole client can discard stale native reader state without touching the store.
+            repository._refresh_client()
+            rows = _verify_rollback_rows(repository, generation)
         for row in rows:
             validate_vector(row, previous)
         if previous["backend_fingerprint"] != current_embedding_metadata()["backend_fingerprint"]:
