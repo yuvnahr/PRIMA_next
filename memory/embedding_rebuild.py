@@ -9,6 +9,8 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from memory.embedding_pipeline import current_embedding_metadata, get_embedding_pipeline
 from memory.memory_index import MemoryIndex
 from memory.memory_metadata import encode_metadata
@@ -25,6 +27,30 @@ from memory.memory_repository import (
 def _digest(rows: list[MemoryNote]) -> str:
     records = [_move_record(row) for row in sorted(rows, key=lambda r: (r.memory_type.value, r.id))]
     return hashlib.sha256(json.dumps(records, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
+def _validate_staged_generation(expected: list[MemoryNote], observed: list[MemoryNote]) -> str:
+    expected_digest, observed_digest = _digest(expected), _digest(observed)
+    if observed_digest == expected_digest:
+        return observed_digest
+
+    # Indexed cosine rows can be normalized again by Chroma in float32.
+    written = {(row.memory_type, row.id): row.embedding for row in expected}
+    rows_with_written_vectors = []
+    for row in observed:
+        embedding = written.get((row.memory_type, row.id))
+        if embedding is None:
+            raise ValueError("Staged generation failed row validation.")
+        staged = np.asarray(embedding, dtype=np.float32)
+        stored = np.asarray(row.embedding, dtype=np.float32)
+        if staged.shape != stored.shape or not np.allclose(
+            stored, staged / np.linalg.norm(staged), rtol=8 * np.finfo(np.float32).eps, atol=0.0,
+        ):
+            raise ValueError("Staged generation failed row validation.")
+        rows_with_written_vectors.append(replace(row, embedding=embedding))
+    if _digest(rows_with_written_vectors) != expected_digest:
+        raise ValueError("Staged generation failed row validation.")
+    return observed_digest
 
 
 def _read_generation(repo: ChromaMemoryRepository, generation: str) -> list[MemoryNote]:
@@ -69,8 +95,8 @@ def rebuild_embeddings(repository: MemoryRepository) -> int:
                     embeddings=[list(row.embedding)],
                     metadatas=[encode_metadata(row.to_metadata())],
                 )
-        expected = _digest(staged.list())
         if isinstance(repository, InMemoryMemoryRepository):
+            expected = _digest(staged.list())
             repository.previous_generation = (
                 repository._notes,
                 expected,
@@ -81,8 +107,7 @@ def rebuild_embeddings(repository: MemoryRepository) -> int:
             repository._notes = staged._notes
             repository._normalized_vectors.clear()
         else:
-            if _digest(_read_generation(repository, generation)) != expected:
-                raise ValueError("Staged generation failed row validation.")
+            expected = _validate_staged_generation(staged.list(), _read_generation(repository, generation))
             prior = {
                 k: v
                 for k, v in repository.repository_metadata.items()

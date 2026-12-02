@@ -84,6 +84,35 @@ def test_playbook_requires_independent_success_and_blocks_stale_contracts(record
             blocked = await contract.verify(case_id="replay-ineligible", **(replay_inputs | altered), sandbox=sandbox.observe)
             assert not blocked.promotion_eligible(contract) and sandbox.state == EMPTY
 
+        sandbox = Sandbox()
+        wrong_type = await contract.verify(
+            case_id="boolean-is-not-a-counter",
+            **(replay_inputs | {"expected_state": {**COMPLETE, "confirm": True}}),
+            sandbox=sandbox.observe,
+        )
+        assert not wrong_type.promotion_eligible(contract) and sandbox.state == EMPTY
+
+        async def observe_boolean(_operations):
+            return {**COMPLETE, "confirm": True}
+
+        wrong_observation = await contract.verify(
+            case_id="boolean-observation", **replay_inputs, sandbox=observe_boolean,
+        )
+        assert wrong_observation.failed_replays == 1 and not wrong_observation.promotion_eligible(contract)
+
+        mutable_gold = COMPLETE.copy()
+
+        async def observe_after_mutation(_operations):
+            mutable_gold["confirm"] = 0
+            return mutable_gold.copy()
+
+        mutated = await contract.verify(
+            case_id="mutated-gold",
+            **(replay_inputs | {"expected_state": mutable_gold}),
+            sandbox=observe_after_mutation,
+        )
+        assert mutated.failed_replays == 1 and not mutated.promotion_eligible(contract)
+
         report = {}
         for case, family, actual_env, retained, expected in CASES:
             # The same adapter dispatches only the operation tuple it receives from the memory arm.

@@ -83,6 +83,7 @@ module = [
     "action.*",
     "benchmarks.common.*",
     "benchmarks.preflight",
+    "demo_cli.*",
     "events.*",
     "llm.*",
     "planning.*",
@@ -102,6 +103,7 @@ strict = true
 module = [
     "chromadb.*",
     "datasets.*",
+    "langfuse.*",
     "networkx.*",
     "nltk.*",
     "pyarrow.*",

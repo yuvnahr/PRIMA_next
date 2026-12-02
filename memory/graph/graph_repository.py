@@ -10,7 +10,7 @@ from typing import Any
 
 from memory.graph.graph_edge import GraphEdge
 from memory.graph.graph_node import GraphNode
-from memory.memory_metadata import decode_metadata, encode_metadata
+from memory.memory_metadata import configure_collection_sync, decode_metadata, encode_metadata
 
 
 class GraphRepository:
@@ -31,6 +31,12 @@ class GraphRepository:
             self._node_order[node.id] = max(self._node_order.values(), default=-1) + 1
         self.nodes[node.id] = node
         return node
+
+    def clear(self) -> None:
+        with self._neighbor_lock:
+            self.nodes.clear()
+            self.edges.clear()
+            self._neighbors.clear()
 
     def add_edge(self, edge: GraphEdge) -> GraphEdge:
         with self._neighbor_lock:
@@ -145,24 +151,39 @@ class GraphRepository:
         return components
 
 
+_COPY_COMPLETE = "prima_graph_copy_complete"
+
+
 class ChromaGraphRepository(GraphRepository):
     """Graph repository mirrored into the versioned Chroma graph collection."""
 
-    def __init__(self, path: str = "./memory_db") -> None:
+    def __init__(self, path: str = "./memory_db", *, client: Any = None) -> None:
         super().__init__()
         import chromadb
 
-        self.client: Any = chromadb.PersistentClient(path=path)
+        # The memory index shares its content repository's owned client.
+        self.client: Any = client if client is not None else chromadb.PersistentClient(path=path)
         self.collection: Any = self.client.get_or_create_collection(
             name="graph_index_v2",
             metadata={"hnsw:space": "cosine"},
         )
+        configure_collection_sync(self.collection)
         self._record_ids: dict[tuple[str, str, str, str], set[str]] = defaultdict(set)
         self._copy_legacy()
         self._load_existing()
 
+    def clear(self) -> None:
+        names = {getattr(collection, "name", str(collection)) for collection in self.client.list_collections()}
+        if "graph_index" in names:
+            self.client.delete_collection(name="graph_index")
+        ids = [key for key in self.collection.get(include=[])["ids"] if key != _COPY_COMPLETE]
+        if ids:
+            self.collection.delete(ids=ids)
+        super().clear()
+        self._record_ids.clear()
+
     def _copy_legacy(self) -> None:
-        marker = "prima_graph_copy_complete"
+        marker = _COPY_COMPLETE
         if self.collection.get(ids=[marker], include=[])["ids"]:
             return
         names = {getattr(c, "name", str(c)) for c in self.client.list_collections()}

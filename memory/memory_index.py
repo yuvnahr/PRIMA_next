@@ -61,11 +61,30 @@ class MemoryIndex(MemoryRepository):
     def for_repository(cls, repository: MemoryRepository) -> MemoryIndex:
         """Use a persistent graph mirror when the content repository is Chroma."""
         graph = (
-            ChromaGraphRepository(str(repository.path))
+            ChromaGraphRepository(str(repository.path), client=repository.client)
             if isinstance(repository, ChromaMemoryRepository)
             else GraphRepository()
         )
         return cls(repository, graph)
+
+    def count(self) -> int:
+        return self.repository.count()
+
+    def clear(self) -> None:
+        if self.factual_only or any(value is not None for value in (
+            self.source_conversation_id, self.visible_ids, self.observed_through,
+        )):
+            raise ValueError("Clear requires the owning, unfiltered memory index.")
+        with self.repository.transaction():
+            if isinstance(self.repository, ChromaMemoryRepository):
+                self.repository._require_writable()
+            if self.graph_repository is not None:
+                self.graph_repository.clear()
+            self.repository.clear()
+            self._graph_initialized = self.graph_repository is None
+
+    def close(self) -> None:
+        self.repository.close()
 
     def transaction(self):
         return self.repository.transaction()

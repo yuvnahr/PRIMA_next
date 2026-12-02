@@ -57,10 +57,11 @@ class ReplayContract:
         if not case_id or case_id == self.construction_case:
             raise ValueError("Use a separate construction-verification case for replay")
         identity = fingerprint(asdict(self))
-        if not self.applies(family, environment, source) or expected_state != dict(self.expected_state):
+        expected_fingerprint = fingerprint(dict(self.expected_state))
+        if not self.applies(family, environment, source) or fingerprint(expected_state) != expected_fingerprint:
             return ReplayEvidence(case_id, identity, 0, 0, 1, "source, applicability or declared postcondition mismatch")
         observed = await sandbox(self.operations)
-        succeeded = observed == expected_state
+        succeeded = fingerprint(observed) == expected_fingerprint
         return ReplayEvidence(case_id, identity, int(succeeded), int(not succeeded), 0,
                               None if succeeded else "postcondition mismatch")
 
