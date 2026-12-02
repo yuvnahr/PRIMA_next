@@ -12,6 +12,8 @@ from evaluation.experiments.phase5_playbook import ReplayContract
 from evaluation.experiments.research_protocol import action_outcomes
 from memory.maintenance.memory_importance import MemoryImportanceEngine
 from memory.memory_index import MemoryIndex
+from memory.memory_lineage import MemoryLineage
+from memory.memory_note import MemoryNote
 from memory.memory_repository import InMemoryMemoryRepository
 from memory.memory_types import MemoryType
 from tools import RegisteredTool, ToolExecutionStatus, ToolExecutor, ToolRegistry, ToolResult
@@ -29,6 +31,43 @@ CASES = (
     ("other-family", "modification", {"revision": "v1", "case": "open"}, True, EMPTY),
 )
 POLICY = ExecutionPolicy(allowed_tools=OPERATIONS, allow_external_actions=True, max_tool_invocations=3)
+
+
+def serialized_procedure(receipts, tools) -> MemoryNote:
+    source = MemoryNote.create(
+        "Verified reservation.", memory_type=MemoryType.PROCEDURAL,
+        context={
+            "verified_success": True, "source": "verified_tool_execution",
+            "tool_receipt_ids": receipts, "tool_names": tools,
+        },
+    ).with_updates(lineage=MemoryLineage(parent_ids=("original-plan",), origin_memory_ids=("original-plan",)))
+    return MemoryNote.from_record(json.loads(json.dumps(source.to_record())))
+
+
+@pytest.mark.parametrize(
+    ("receipts", "tools"),
+    [("abc", "xyz"), (None, list(OPERATIONS)), (["a", "b", {"receipt": "c"}], list(OPERATIONS))],
+)
+def test_playbook_rejects_malformed_serialized_receipts(receipts, tools):
+    with pytest.raises(ValueError, match="verified source"):
+        ReplayContract.from_record(
+            serialized_procedure(receipts, tools), family="reservation", construction_case="dev",
+            applicability={"case": "open"}, expected_state=COMPLETE, known_failure_conditions=("closed",),
+        )
+
+
+def test_playbook_replay_depends_on_source_lineage():
+    serialized = serialized_procedure(["a", "b", "c"], list(OPERATIONS))
+    environment = {"case": "open"}
+    contract = ReplayContract.from_record(
+        serialized, family="reservation", construction_case="dev", applicability=environment,
+        expected_state=COMPLETE, known_failure_conditions=("closed",),
+    )
+    assert contract.applies("reservation", environment, MemoryNote.from_record(serialized.to_record()))
+    maintenance = serialized.with_updates(retention_score=0.75, lineage=serialized.lineage.link_child("audit"))
+    assert contract.applies("reservation", environment, maintenance)
+    revised = serialized.with_updates(lineage=replace(serialized.lineage, parent_ids=("different-plan",)))
+    assert not contract.applies("reservation", environment, revised)
 
 
 @dataclass

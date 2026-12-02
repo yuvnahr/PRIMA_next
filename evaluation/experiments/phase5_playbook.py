@@ -30,18 +30,20 @@ class ReplayContract:
         cls, note: MemoryNote, *, family: str, construction_case: str, applicability: dict[str, str],
         expected_state: State, known_failure_conditions: tuple[str, ...], version: int = 1,
     ) -> ReplayContract:
-        receipts = tuple(note.context.get("tool_receipt_ids", ()))
-        operations = tuple(note.context.get("tool_names", ()))
+        receipts = note.context.get("tool_receipt_ids")
+        operations = note.context.get("tool_names")
         if (
             note.memory_type is not MemoryType.PROCEDURAL or note.context.get("verified_success") is not True
             or note.context.get("source") != "verified_tool_execution" or note.context.get("superseded")
-            or not 1 <= len(receipts) == len(operations) <= 3 or len(set(receipts)) != len(receipts)
+            or not isinstance(receipts, (list, tuple)) or not isinstance(operations, (list, tuple))
+            or not 1 <= len(receipts) == len(operations) <= 3
             or not all(isinstance(value, str) and value for value in (*operations, *receipts))
+            or len(set(receipts)) != len(receipts)
             or not family or not construction_case or not applicability or not expected_state or version < 1
         ):
             raise ValueError("Replay candidates require a verified source, bounded operations and observable conditions")
-        return cls(version, family, construction_case, note.id, _source_fingerprint(note), receipts,
-                   tuple(sorted(applicability.items())), operations, tuple(sorted(expected_state.items())),
+        return cls(version, family, construction_case, note.id, _source_fingerprint(note), tuple(receipts),
+                   tuple(sorted(applicability.items())), tuple(operations), tuple(sorted(expected_state.items())),
                    known_failure_conditions)
 
     def applies(self, family: str, environment: dict[str, str], source: MemoryNote | None) -> bool:
@@ -81,4 +83,7 @@ class ReplayEvidence:
 
 
 def _source_fingerprint(note: MemoryNote) -> str:
-    return fingerprint([note.id, note.content, note.memory_type.value, note.context])
+    lineage = note.lineage.to_dict()
+    # Appending descendants does not change the evidence from which the source was derived.
+    lineage.pop("child_ids")
+    return fingerprint([note.id, note.content, note.memory_type.value, note.context, lineage])
