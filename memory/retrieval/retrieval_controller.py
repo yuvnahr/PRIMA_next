@@ -8,7 +8,7 @@ from time import perf_counter
 from typing import Any
 
 from memory.evolution.semantic_abstraction_engine import factual_evidence_eligible
-from memory.memory_index import MemoryIndex
+from memory.memory_index import MemoryIndex, source_in_scope
 from memory.memory_repository import MemoryRepository
 from memory.memory_types import MemoryType
 from memory.retrieval.dense_strategy import DenseRetrievalStrategy
@@ -77,16 +77,18 @@ class RetrievalController:
             candidate_request = replace(candidate_request, query_embedding=request.embedding())
             timings["embedding"] = (perf_counter() - started) * 1000
         by_strategy = {}
-        scoped_index = (MemoryIndex(self.memory_index.repository, self.memory_index.graph_repository,
-                                    factual_only=True, source_conversation_id=request.session_id or None)
-                        if request.task_kind == "factual_qa" else self.repository)
+        scoped_index = replace(
+            self.memory_index,
+            factual_only=self.memory_index.factual_only or request.task_kind == "factual_qa",
+            source_conversation_id=self.memory_index.source_conversation_id or request.session_id or None,
+        )
         scoped_repository = request.as_of_view(scoped_index)
         for strategy in active_strategies:
             started = perf_counter()
             candidates = strategy.retrieve(candidate_request, scoped_repository)
             by_strategy[strategy.name] = [result for result in candidates
                 if (request.task_kind != "factual_qa" or factual_evidence_eligible(result.note))
-                and (not request.session_id or result.note.context.get("source_conversation_id", request.session_id) == request.session_id)]
+                and source_in_scope(result.note.context, request.session_id)]
             timings[strategy.name] = (perf_counter() - started) * 1000
         started = perf_counter()
         fused = self.fusion.fuse(by_strategy, top_k=candidate_request.top_k)

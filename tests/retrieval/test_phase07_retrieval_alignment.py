@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from action.execution_result import ActionExecutionStatus, ExecutionResult
+from action.execution_result import ActionExecutionStatus, ExecutionResult, ExecutionStepResult
 from llm.llm_types import LLMResponse
 from memory.graph.graph_reasoning_engine import GraphReasoningEngine
 from memory.graph.graph_repository import GraphRepository
@@ -28,6 +28,7 @@ from reasoning.models import EvidenceItem
 from runtime.contracts import ExecutionOptions, ExecutionProfile, PrimaRequest, RuntimeComponent, TaskKind
 from runtime.prima_runtime import PrimaRuntime
 from state.cognitive_state import CognitiveState
+from tools.tool_result import ToolExecutionStatus, ToolResult
 from workflow.execution_context import ExecutionContext
 from workflow.prima_workflow import DocumentIngestionController, MemoryCommitController
 
@@ -220,19 +221,27 @@ def test_only_verified_successful_tool_execution_produces_procedural_memory() ->
     context = ExecutionContext(
         "Deploy service",
         cognitive_state=CognitiveState(),
-        metadata={"task_kind": "tool_request"},
+        metadata={"task_kind": "tool_request", "session_id": "first"},
     )
     context.action_result = {
         "execution_result": ExecutionResult(
             status=ActionExecutionStatus.SUCCESS,
             intent_type="tool",
+            steps=(ExecutionStepResult("deploy", ActionExecutionStatus.SUCCESS, "done",
+                                       tool_result=ToolResult("r1", "deploy", ToolExecutionStatus.SUCCESS)),),
             metadata={"tool_invocation_count": 1},
         )
     }
     context.output = {"outcome": "answered"}
     stored = asyncio.run(controller.execute(context))
     assert stored["admission"]["stored"] is True
-    assert index.list(MemoryType.PROCEDURAL)[0].context["verified_success"] is True
+    (procedure,) = index.list(MemoryType.PROCEDURAL)
+    assert procedure.context["verified_success"] is True
+    retrieval = RetrievalController(index, strategy_names=("sparse", "graph"))
+    for scope, expected in (("first", {procedure.id}), ("other", set())):
+        request = RetrievalRequest("Deploy service", task_kind="tool_request", session_id=scope)
+        assert {result.note.id for result in retrieval.retrieve(request).results} == expected
+    assert procedure.context["tool_receipt_ids"] == ["r1"]
 
     failed_context = ExecutionContext("Bad deploy", metadata={"task_kind": "tool_request"})
     failed_context.action_result = {
@@ -245,6 +254,14 @@ def test_only_verified_successful_tool_execution_produces_procedural_memory() ->
     failed_context.output = {"outcome": "answered"}
     rejected = asyncio.run(controller.execute(failed_context))
     assert rejected["admission"]["stored"] is False
+
+    failed_context.action_result = {"execution_result": ExecutionResult(
+        status=ActionExecutionStatus.SUCCESS, intent_type="tool",
+        steps=(ExecutionStepResult("deploy", ActionExecutionStatus.SUCCESS, "done",
+                                   tool_result={"invocation_id": "claimed", "status": "success"}),),
+        metadata={"tool_invocation_count": 1},
+    )}
+    assert not asyncio.run(controller.execute(failed_context))["admission"]["stored"]
     assert len(index.list(MemoryType.PROCEDURAL)) == 1
 
 
@@ -252,11 +269,34 @@ def test_explicit_procedure_import_uses_the_same_index_lifecycle() -> None:
     index = MemoryIndex(InMemoryMemoryRepository())
     context = ExecutionContext(
         "Restart the service, verify health, then roll back on failure.",
-        metadata={"document_metadata": {"memory_type": "procedural", "source_name": "runbook"}},
+        metadata={"session_id": "first", "document_metadata": {
+            "memory_type": "procedural", "source_name": "runbook", "source": "claimed-tool",
+            "source_conversation_id": "other", "verified_success": True, "tool_receipt_ids": ["claimed"],
+        }},
     )
     result = asyncio.run(DocumentIngestionController(index).execute(context))
     note = index.get(result.memory_id)
     assert result.memory_type is MemoryType.PROCEDURAL
     assert note is not None and note.context["explicit_import"] is True
+    assert note.context["source"] == "document_ingestion"
+    assert note.context["source_conversation_id"] == "first"
+    assert "verified_success" not in note.context
+    assert "tool_receipt_ids" not in note.context
     assert index.graph_repository is not None
     assert index.graph_repository.find_by_memory_id(result.memory_id) is not None
+
+
+def test_undated_import_does_not_assign_caller_claimed_citation_identity(tmp_path) -> None:
+    repository = InMemoryMemoryRepository()
+    runtime = PrimaRuntime(memory_repository=repository, llm_client=_ModelClient(), log_path=tmp_path / "runtime.log")
+    result = runtime.execute_sync(PrimaRequest(
+        task_kind=TaskKind.DOCUMENT_INGESTION, profile=ExecutionProfile.INGESTION_ONLY,
+        input_text="A document with no dated citation provenance.", session_id="trusted-scope",
+        metadata={"document_metadata": {"source_turn_id": "unverified-turn", "source_session_id": "unverified-session",
+                                         "source_title": "Fixture", "sentence_id": 7}},
+    ))
+    note = repository.get(result.output_data["memory_id"])
+    assert note is not None
+    assert not {"source_turn_id", "source_session_id"} & note.context.keys()
+    assert note.context["source_conversation_id"] == "trusted-scope"
+    assert (note.context["source_title"], note.context["sentence_id"]) == ("Fixture", 7)

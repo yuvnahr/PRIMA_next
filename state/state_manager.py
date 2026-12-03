@@ -10,6 +10,7 @@ from tempfile import NamedTemporaryFile
 from threading import RLock
 from typing import Any
 
+from config.atomic_file import replace_file
 from state.cognitive_state import CognitiveState, utc_now
 
 
@@ -130,7 +131,7 @@ class JsonStateManager(InMemoryStateManager):
         try:
             with temporary:
                 json.dump(payload, temporary, sort_keys=True, allow_nan=False)
-            path.replace(self.path)
+            replace_file(path, self.path)
         finally:
             path.unlink(missing_ok=True)
         super()._publish(states, epoch, resets)

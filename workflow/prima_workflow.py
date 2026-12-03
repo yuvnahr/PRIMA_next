@@ -39,6 +39,7 @@ from reflection.reflection_context import ReflectionContext
 from reflection.reflection_engine import ReflectionEngine
 from state.cognitive_state import CognitiveState
 from state.state_manager import StateManager
+from tools.tool_result import ToolResult
 from uncertainty import (
     ConfidenceSignal,
     ConfidenceSource,
@@ -599,6 +600,9 @@ class DocumentIngestionController:
             raise ValueError("Document text must not be empty.")
         document_metadata = dict(context.metadata.get("document_metadata", {}))
         explicit_type = str(document_metadata.pop("memory_type", MemoryType.SEMANTIC.value))
+        for key in ("role", "verified_success", "tool_receipt_ids", "source_turn_id", "source_session_id",
+                    "source_timestamp", "source_timestamp_original", "source_timestamp_source", "timestamp_precision"):
+            document_metadata.pop(key, None)
         if explicit_type not in {MemoryType.SEMANTIC.value, MemoryType.PROCEDURAL.value}:
             raise ValueError("Document imports may create only semantic or procedural memory.")
         memory_type = MemoryType(explicit_type)
@@ -611,10 +615,10 @@ class DocumentIngestionController:
                 else MemoryLevel.SEMANTIC_ABSTRACTION
             ),
             context={
-                "source": "document_ingestion",
-                "explicit_import": memory_type is MemoryType.PROCEDURAL,
                 **document_metadata,
                 **context.source_provenance,
+                "source": "document_ingestion",
+                "explicit_import": memory_type is MemoryType.PROCEDURAL,
                 "source_conversation_id": str(context.metadata.get("session_id", "")),
             },
             timestamp=context.source_timestamp,
@@ -715,8 +719,16 @@ class MemoryCommitController:
                     "reason": "not_successful",
                 },
             }
-        tool_count = int(result.metadata.get("tool_invocation_count", 0))
-        if tool_count < 1:
+        receipts = [
+            step.tool_result for step in result.steps
+            if step.status is ActionExecutionStatus.SUCCESS
+            and isinstance(step.tool_result, ToolResult)
+            and step.tool_result.succeeded
+            and step.tool_result.invocation_id
+        ]
+        receipt_ids = [receipt.invocation_id for receipt in receipts]
+        tool_count = len(receipts)
+        if not tool_count or tool_count != result.metadata.get("tool_invocation_count") or len(set(receipt_ids)) != tool_count:
             return {
                 "notes": (),
                 "admission": {
@@ -725,11 +737,6 @@ class MemoryCommitController:
                     "reason": "no_tool_execution",
                 },
             }
-        tool_names = tuple(
-            str(step.metadata.get("tool_name"))
-            for step in result.steps
-            if step.metadata.get("tool_name")
-        )
         procedure_steps = tuple(
             f"{step.action_id}:{step.message}"
             for step in result.steps
@@ -745,10 +752,12 @@ class MemoryCommitController:
             context={
                 "source": "verified_tool_execution",
                 "verified_success": True,
+                "source_conversation_id": str(context.metadata.get("session_id", "")),
                 "execution_id": context.execution_id,
                 "plan_id": str(getattr(context.plan, "plan_id", "")),
                 "tool_invocation_count": tool_count,
-                "tool_names": list(tool_names),
+                "tool_names": [receipt.tool_name for receipt in receipts],
+                "tool_receipt_ids": receipt_ids,
             },
         )
         saved = self.repository.add(note)

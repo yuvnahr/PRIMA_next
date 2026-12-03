@@ -47,6 +47,16 @@ def test_action_fixtures_report_first_final_and_ever():
     ]
 
 
+def test_action_scoring_preserves_json_postcondition_types():
+    result = action_outcomes(
+        [{"effects": {"committed": True, "count": 1.0}}, {"effects": {"count": 1, "committed": True}}],
+        {"effects": {"committed": True, "count": 1}},
+    )
+
+    assert result == {"attempts": 2, "failed": 0, "first_solved": False, "final_solved": True, "ever_solved": True}
+    assert not action_outcomes([{"effects": True}], {"effects": 1})["final_solved"]
+
+
 def test_core_does_not_import_benchmark_implementations():
     for package in ("affect", "memory", "runtime", "state", "tools", "workflow"):
         for path in (ROOT / package).rglob("*.py"):

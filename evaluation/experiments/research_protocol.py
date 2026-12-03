@@ -6,7 +6,7 @@ import random
 from pathlib import Path
 from typing import Any
 
-from config.frozen_json import freeze_json
+from config.frozen_json import fingerprint, freeze_json
 
 PARTITIONS = ("development", "validation", "final")
 
@@ -54,7 +54,8 @@ def evidence_checks(
 def action_outcomes(attempts: list[dict[str, Any] | None], expected: dict[str, Any]) -> dict[str, Any]:
     if not attempts:
         raise ValueError("Record at least the scheduled first attempt")
-    solved = [state is not None and state == expected for state in attempts]
+    expected_fingerprint = fingerprint(expected)
+    solved = [state is not None and fingerprint(state) == expected_fingerprint for state in attempts]
     return {"attempts": len(attempts), "failed": attempts.count(None), "first_solved": solved[0],
             "final_solved": solved[-1], "ever_solved": any(solved)}
 

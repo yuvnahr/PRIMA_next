@@ -1,6 +1,8 @@
 import unittest
 from unittest.mock import patch
 
+import pytest
+
 from memory.evolution.memory_evolution_engine import MemoryEvolutionEngine
 from memory.graph.graph_repository import GraphRepository
 from memory.memory_note import MemoryNote
@@ -89,3 +91,45 @@ def test_evolution_reopen_edit_and_restore_original_revision(tmp_path):
     index.update(first)
     evolve(index)
     assert [n.id for n in index.list(MemoryType.SEMANTIC)] == [original.id]
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+def test_delete_withdraws_dependent_summary_before_next_maintenance_pass(tmp_path, persistent):
+    from memory.memory_index import MemoryIndex
+    from memory.memory_repository import ChromaMemoryRepository
+    from memory.retrieval.retrieval_controller import RetrievalController
+    from memory.retrieval.retrieval_request import RetrievalRequest
+
+    def open_index():
+        return MemoryIndex.for_repository(
+            ChromaMemoryRepository(str(tmp_path)) if persistent else InMemoryMemoryRepository()
+        )
+
+    index = open_index()
+    for note_id, text, scope in (
+        ("a", "sourdough almond", "first"), ("b", "sourdough brioche", "first"),
+        ("c", "sourdough cardamom", "other"), ("d", "sourdough doughnut", "other"),
+    ):
+        index.add(MemoryNote.create(text, note_id=note_id, context={"source_conversation_id": scope}))
+    summaries = MemoryEvolutionEngine(index, index.graph_repository).evolve().evolved_memories
+    dependent, independent = sorted(summaries, key=lambda note: note.lineage.parent_ids)
+    assert dependent.lineage.parent_ids == ("a", "b")
+    assert independent.lineage.parent_ids == ("c", "d")
+    request = RetrievalRequest("sourdough", session_id="first", task_kind="conversation", top_k=5)
+
+    def retrieved(view):
+        controller = RetrievalController(view, strategy_names=("sparse", "graph"))
+        return {result.note.id for result in controller.retrieve(request).results}
+
+    assert retrieved(index) == {"a", "b", dependent.id}
+    index.delete("a", MemoryType.SEMANTIC)
+    assert retrieved(index) == {"a", "b", dependent.id}
+    index.delete("a", MemoryType.EPISODIC)
+    for view in (index, open_index()) if persistent else (index,):
+        assert retrieved(view) == {"b"}
+        assert view.get(dependent.id) is None
+        assert view.get(independent.id) is not None
+        assert not any(f"node_{dependent.id}" in (edge.source_id, edge.target_id)
+                       for edge in view.graph_repository.edges.values())
+        assert any(edge.target_id == f"node_{independent.id}" and edge.relation_type == "evolves_into"
+                   for edge in view.graph_repository.edges.values())
