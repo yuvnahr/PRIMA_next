@@ -58,3 +58,6 @@ pytest-cache-files-*/
 *.generated.md
 *.tmp.json
 *.tmp.csv
+benchmarks/hotpotqa/external
+
+docs/codex

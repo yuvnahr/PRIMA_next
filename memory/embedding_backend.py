@@ -265,7 +265,11 @@ def _sentence_transformer_model(
     return model
 
 
-def model_snapshot(model_identifier: str, revision: str | None, local_snapshot: str | None = None) -> tuple[str, dict[str, Any]]:
+def model_snapshot(
+    model_identifier: str, revision: str | None, local_snapshot: str | None = None, *,
+    cache_dir: str | Path | None = None, allow_patterns: list[str] | None = None,
+    ignore_patterns: list[str] | None = None,
+) -> tuple[str, dict[str, Any]]:
     """Resolve staged files only and fingerprint the exact artifacts handed to a loader."""
     if not revision or not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("Learned models require an immutable 40-character revision")
@@ -277,7 +281,8 @@ def model_snapshot(model_identifier: str, revision: str | None, local_snapshot: 
     else:
         from huggingface_hub import snapshot_download
 
-        path = Path(snapshot_download(model_identifier, revision=revision, local_files_only=True))
+        path = Path(snapshot_download(model_identifier, revision=revision, local_files_only=True,
+                                      cache_dir=cache_dir, allow_patterns=allow_patterns, ignore_patterns=ignore_patterns))
         manifest = None
     if not path.is_dir():
         raise FileNotFoundError(f"Required model snapshot is missing: {path}")
