@@ -17,6 +17,7 @@ env/
 
 # Local configuration, logs, models, and caches
 .env
+/.demo_data/
 *.log
 models/
 cache/

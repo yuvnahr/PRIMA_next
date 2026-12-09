@@ -20,7 +20,7 @@ from numpy.typing import NDArray
 
 from memory.embedding_backend import embedding_backend_config
 from memory.embedding_pipeline import current_embedding_metadata
-from memory.memory_metadata import decode_metadata, encode_metadata
+from memory.memory_metadata import configure_collection_sync, decode_metadata, encode_metadata
 from memory.memory_note import MemoryNote
 from memory.memory_types import COLLECTION_BY_TYPE, MemoryType
 
@@ -60,6 +60,17 @@ class MemoryRepository(ABC):
         raise NotImplementedError
 
     def delete(self, note_id: str, memory_type: MemoryType) -> None:
+        raise NotImplementedError
+
+    def count(self) -> int:
+        return len(self.list())
+
+    def close(self) -> None:
+        """Release owned resources when the backend exposes an explicit lifecycle."""
+        return None
+
+    def clear(self) -> None:
+        """Clear this repository's contents only."""
         raise NotImplementedError
 
     def _check_move(self, source: MemoryNote, target: MemoryNote) -> bool:
@@ -146,6 +157,12 @@ class InMemoryMemoryRepository(MemoryRepository):
             self._notes[memory_type].pop(note_id, None)
             self._normalized_vectors.pop((memory_type, note_id), None)
 
+    def clear(self) -> None:
+        with self.transaction():
+            self._notes.clear()
+            self._normalized_vectors.clear()
+            self.previous_generation = None
+
     def update(self, note: MemoryNote) -> MemoryNote:
         with self.transaction():
             return self.add(note)
@@ -217,35 +234,66 @@ class ChromaMemoryRepository(MemoryRepository):
         with _STORE_LOCK, self.file_lock:
             self.repository_metadata = self._read_repository_metadata()
             self.client: Any = chromadb.PersistentClient(path=str(self.path))
-            self.generation = self.repository_metadata.get("generation", "legacy")
-            if self.repository_metadata:
-                self.collections = self.open_collections(self.generation)
-            else:
-                if inspection:
-                    raise ValueError("Cannot inspect existing store without an active embedding manifest.")
-                existing = {getattr(c, "name", str(c)) for c in self.client.list_collections()}
-                if any(name.startswith("prima_gen_") for name in existing) or any(
-                    self.client.get_collection(name=name).count()
-                    for name in existing & set(COLLECTION_BY_TYPE.values())
-                ):
-                    raise ValueError("Missing active manifest for nonempty content store.")
-                self.collections = {
-                    kind: self.client.get_or_create_collection(name=name, metadata={"hnsw:space": "cosine"})
-                    for kind, name in COLLECTION_BY_TYPE.items()
-                }
-                self.publish_manifest({**current_embedding_metadata(), "generation": "legacy", "format_version": 1})
-                self.repository_metadata = self._read_repository_metadata()
-            if self.move_path.exists():
-                if inspection:
-                    raise RuntimeError("Pending promotion; reopen normally to recover before migration.")
-                self._finish_move()
-            seen: set[str] = set()
-            for collection in self.collections.values():
-                ids = set(collection.get(include=[])["ids"])
-                if seen & ids:
-                    raise ValueError("Duplicate memory owners in legacy store; reconcile a backup offline.")
-                seen.update(ids)
-            self.fingerprint_status = self._validate_fingerprint()
+            self._closed = False
+            try:
+                self.generation = self.repository_metadata.get("generation", "legacy")
+                if self.repository_metadata:
+                    self.collections = self.open_collections(self.generation)
+                else:
+                    if inspection:
+                        raise ValueError("Cannot inspect existing store without an active embedding manifest.")
+                    existing = {getattr(c, "name", str(c)) for c in self.client.list_collections()}
+                    if any(name.startswith("prima_gen_") for name in existing) or any(
+                        self.client.get_collection(name=name).count()
+                        for name in existing & set(COLLECTION_BY_TYPE.values())
+                    ):
+                        raise ValueError("Missing active manifest for nonempty content store.")
+                    self.collections = {
+                        kind: self.client.get_or_create_collection(name=name, metadata={"hnsw:space": "cosine"})
+                        for kind, name in COLLECTION_BY_TYPE.items()
+                    }
+                    self.publish_manifest({**current_embedding_metadata(), "generation": "legacy", "format_version": 1})
+                    self.repository_metadata = self._read_repository_metadata()
+                if not inspection:
+                    for collection in self.collections.values():
+                        configure_collection_sync(collection)
+                if self.move_path.exists():
+                    if inspection:
+                        raise RuntimeError("Pending promotion; reopen normally to recover before migration.")
+                    self._finish_move()
+                seen: set[str] = set()
+                for collection in self.collections.values():
+                    ids = set(collection.get(include=[])["ids"])
+                    if seen & ids:
+                        raise ValueError("Duplicate memory owners in legacy store; reconcile a backup offline.")
+                    seen.update(ids)
+                self.fingerprint_status = self._validate_fingerprint()
+            except BaseException:
+                self.close()
+                raise
+
+    def count(self) -> int:
+        with self.transaction():
+            return sum(collection.count() for collection in self.collections.values())
+
+    def clear(self) -> None:
+        """Release the cleared store's embedding identity so it can be reopened with new settings."""
+        with self.transaction():
+            if self.inspection or self.fingerprint_status != "valid":
+                raise RuntimeError("Reopen with the active embedding generation before clearing.")
+            for collection in self.client.list_collections():
+                name = getattr(collection, "name", str(collection))
+                if name in COLLECTION_BY_TYPE.values() or name.startswith("prima_gen_"):
+                    self.client.delete_collection(name=name)
+            self.metadata_path.unlink()
+
+    def close(self) -> None:
+        with _STORE_LOCK:
+            if not self._closed:
+                self._closed = True
+                close = getattr(self.client, "close", None)
+                if callable(close):
+                    close()
 
     def open_collections(self, generation: str, *, create: bool = False) -> dict[MemoryType, Any]:
         collections = {}
